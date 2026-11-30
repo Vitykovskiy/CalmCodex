@@ -41,30 +41,57 @@ function rewrite(binary, text, mode, { signal, allowEmpty = false, context, mode
   });
 }
 
+function comparisonText(text, boundaries) {
+  // Only the editor knows which backticked strings it generated for this request.
+  return text.replace(/`CC-[\w-]+`/gu, marker => {
+    const gap = boundaries?.[marker];
+    return gap === '' || gap === ' ' ? gap : marker;
+  }).normalize('NFKC').toLowerCase().replaceAll('ё', 'е').replace(/\r\n?/gu, '\n');
+}
+
+const ownershipKey = words => words.toSorted().join(' ');
+
+function clauseWords(text, sentenceBreak, includeWithoutFiller = false) {
+  const clauses = [];
+  for (const sentence of text.split(sentenceBreak)) {
+    const parts = sentence.split(',');
+    clauses.push(...parts);
+    // Filler between commas must not split an instruction that already belongs to draft.
+    if (includeWithoutFiller && parts.length > 1) {
+      const content = parts.filter(part => !/^(?:блин|ну|эм|э+)$/u.test(part.trim()));
+      clauses.push(content.join(' '));
+    }
+  }
+  return clauses.map(clause => clause.match(/[\p{L}\p{N}_]+/gu) || []).filter(words => words.length >= 2);
+}
+
 function assertContextStaysOutside(answer, draft, neighbours) {
-  const clauses = (text, separators = /[.!?;,\r\n]+/u) => text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е')
-    .split(separators).map(part => part.match(/[\p{L}\p{N}_]+/gu) || []).filter(words => words.length);
-  // Filler between commas must not split an instruction that already belongs to draft.
-  const own = clauses(draft, /[.!?;\r\n]+/u);
-  const returned = clauses(answer);
-  const sameClause = (words, phrase) => words.length === phrase.length &&
-    phrase.every((word, index) => words[index] === word);
-  // Catch literal imports of complete neighbouring clauses. This is not a semantic judge:
-  // paraphrases still need model evaluation. Never silently delete a suspected instruction.
-  for (const neighbour of neighbours) {
-    for (const phrase of clauses(neighbour)) {
-      if (phrase.length < 2) continue;
-      // Reordering words or removing filler in an instruction already present in draft is legitimate.
-      if (own.some(words => phrase.every(word => words.includes(word)))) continue;
-      // An embedded noun label may legitimately resolve a reference; reject complete copied clauses only.
-      if (returned.some(words => sameClause(words, phrase))) {
-        throw new Error('Модель перенесла текст из соседнего блока. Черновик сохранён.');
+  if (answer === draft || !neighbours.length) return;
+  const owned = new Set();
+  // First read across soft breaks. A separate "Не" still governs the following line.
+  // Then check line-separated list items, retaining ownership proved by the whole sentence.
+  const sentenceBreaks = [/[.!?;]+|\n[ \t]*\n/u];
+  if ([draft, answer, ...neighbours].some(text => text.includes('\n'))) sentenceBreaks.push(/[.!?;\n]+/u);
+  for (const sentenceBreak of sentenceBreaks) {
+    // Reordering words or removing filler in an instruction already present in draft is legitimate.
+    // Every other word, including a negation, must still be accounted for.
+    for (const phrase of clauseWords(draft, sentenceBreak, true)) owned.add(ownershipKey(phrase));
+    const returned = new Set(clauseWords(answer, sentenceBreak).map(words => words.join(' ')));
+    // Catch literal imports of complete neighbouring clauses. This is not a semantic judge:
+    // paraphrases still need model evaluation. Never silently delete a suspected instruction.
+    for (const neighbour of neighbours) {
+      for (const phrase of clauseWords(neighbour, sentenceBreak)) {
+        // An embedded noun label may legitimately resolve a reference; reject complete copied clauses only.
+        if (returned.has(phrase.join(' ')) && !owned.has(ownershipKey(phrase))) {
+          throw new Error('Модель перенесла текст из соседнего блока. Черновик сохранён.');
+        }
       }
     }
   }
 }
 
-async function rewriteParts(binary, parts, mode, options) {
+async function rewriteParts(binary, parts, mode, options, formattingBoundaries) {
+  const visibleParts = parts.map(part => comparisonText(part, formattingBoundaries));
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort(new Error('Модель не успела обработать черновик. Текст сохранён.'));
@@ -81,7 +108,8 @@ async function rewriteParts(binary, parts, mode, options) {
           ...options, signal: controller.signal, allowEmpty: true,
           context: { before, after }
         });
-        assertContextStaysOutside(answer, parts[index], before.concat(after));
+        assertContextStaysOutside(comparisonText(answer, formattingBoundaries), visibleParts[index],
+          visibleParts.filter((_, position) => position !== index));
         result[index] = answer;
       }
       catch (error) {
@@ -163,7 +191,7 @@ function activate(context) {
           reply.mode = mode;
           const options = processingOptions(config);
           // Neighbours explain intent; only the target fragment may be replaced.
-          if (mode === 'prompt' && msg.parts) reply.parts = await rewriteParts(engine, msg.parts, mode, options);
+          if (mode === 'prompt' && msg.parts) reply.parts = await rewriteParts(engine, msg.parts, mode, options, msg.formattingBoundaries);
           else reply.text = await rewrite(engine, msg.text, mode, options);
         }
       } catch (err) { reply.error = err.message; }

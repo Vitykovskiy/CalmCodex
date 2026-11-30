@@ -9,7 +9,8 @@ let pointerSelection;
 
 export function connect(send) { post = send; }
 
-function request(text, auto, mode, parts) {
+function request(text, auto, mode, prompt) {
+  const parts = prompt?.parts;
   const id = crypto.randomUUID();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -31,7 +32,7 @@ function request(text, auto, mode, parts) {
       else reject(new Error('Не удалось получить текст от модели.'));
     });
     try { post({ type: 'calmcodex/request', kind: 'rewrite', id, text, auto,
-      ...(mode === undefined ? {} : { mode }), ...(parts ? { parts } : {}) }); }
+      ...(mode === undefined ? {} : { mode }), ...(parts ? { parts, formattingBoundaries: prompt.formattingBoundaries } : {}) }); }
     catch (error) { pending.delete(id); clearTimeout(timer); reject(error); }
   });
 }
@@ -111,7 +112,7 @@ document.addEventListener('contextmenu', event => {
   pointerSelection = undefined;
 }, true);
 
-function plan(doc, from, to) {
+function plan(doc, from, to, formattingBoundaries) {
   const runs = [];
   const regionStarts = [];
   let protectedBoundary = false;
@@ -137,7 +138,11 @@ function plan(doc, from, to) {
   const id = crypto.randomUUID().slice(0, 12);
   const separators = runs.slice(1).map((run, index) => {
     const marker = String.fromCharCode(96) + 'CC-' + id + '-' + index + String.fromCharCode(96);
-    return run.parent === runs[index].parent ? marker : '\n'+marker+'\n';
+    const previous = runs[index];
+    if (run.parent !== previous.parent) return '\n'+marker+'\n';
+    // Adjacent marks may split a word. A skipped break or whitespace between runs separates words.
+    if (formattingBoundaries) formattingBoundaries[marker] = run.start === previous.end ? '' : ' ';
+    return marker;
   });
   function encode(start, end) {
     return runs.slice(start, end).map((run, index) =>
@@ -188,12 +193,13 @@ function plan(doc, from, to) {
 }
 
 function promptPlan(doc, from, to) {
+  const formattingBoundaries = {};
   function fixedRange(start, end) {
-    const edit = plan(doc, start, end);
+    const edit = plan(doc, start, end, formattingBoundaries);
     return { parts: edit.parts ?? (edit.source.trim() ? [edit.source] : []), replacement: edit.replacement };
   }
   // A selection owns only its text ranges, not the surrounding paragraph structure.
-  if (from !== 0 || to !== doc.content.size) return fixedRange(from, to);
+  if (from !== 0 || to !== doc.content.size) return { ...fixedRange(from, to), formattingBoundaries };
 
   function isPlainParagraph(node) {
     if (node.type.name !== 'paragraph' || node.type.spec.code || node.marks.length ||
@@ -249,7 +255,7 @@ function promptPlan(doc, from, to) {
     } });
   }
 
-  return { parts, replacement(tr, answer) {
+  return { parts, formattingBoundaries, replacement(tr, answer) {
     // Original positions remain valid when complete blocks and protected ranges are replaced backwards.
     for (let index = edits.length - 1; index >= 0; index--) {
       const edit = edits[index];
@@ -277,7 +283,7 @@ async function preview({ slot, doc, selection, mode }) {
     if (!edit.source.trim()) return true;
     const prompt = promptPlan(doc, from, to);
     status(slot, mode === 'prompt' ? 'Готовлю промпт…' : 'Переформулирую…');
-    const result = await request(edit.source, false, mode, prompt.parts);
+    const result = await request(edit.source, false, mode, prompt);
     ensureCurrent(slot, doc, revision, () => true, 'Черновик изменился. Ваша правка сохранена.');
     if (!result.bypass) {
       const tr = result.mode === 'prompt'
@@ -319,7 +325,7 @@ export async function prepare(controller, options, stillHere) {
     if (!source.trim()) return options;
     const prompt = doc && promptPlan(doc, 0, doc.content.size);
     status(slot, 'Переформулирую…');
-    const answer = await request(source, true, undefined, prompt?.parts);
+    const answer = await request(source, true, undefined, prompt);
     ensureCurrent(slot, live, revision, stillHere, 'Черновик изменился. Отправка отменена.');
     status(slot, '');
     if (answer.bypass || answer.text === source) return options;

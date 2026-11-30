@@ -29,14 +29,14 @@ const after = 'Отдельно объясни, почему изображен�
 const parts = [before, target, after];
 const desiredTarget = 'Покажи, как будет выглядеть результат.';
 
-function fixture() {
-  const images = [1, 2].map(index => schema.nodes.image.create({ src: `file:///fixture/image-${index}.png` }));
-  const paragraph = (...children) => schema.node('paragraph', null, children);
-  const doc = schema.node('doc', null, [
-    paragraph(schema.text(before), images[0]),
-    paragraph(schema.text(target), images[1]),
-    paragraph(schema.text(after))
-  ]);
+const images = [1, 2].map(index => schema.nodes.image.create({ src: `file:///fixture/image-${index}.png` }));
+const paragraph = (...children) => schema.node('paragraph', null, children);
+
+function fixture(doc = schema.node('doc', null, [
+  paragraph(schema.text(before), images[0]),
+  paragraph(schema.text(target), images[1]),
+  paragraph(schema.text(after))
+])) {
   const view = {
     dom: { isConnected: true, after() {}, addEventListener() {}, getAttribute() {}, setAttribute() {} },
     state: EditorState.create({ doc }),
@@ -51,7 +51,7 @@ function fixture() {
   return { controller, original: doc, images };
 }
 
-function pipeline({ respond, binary = '/fixture/CalmCodex', settings = {} } = {}) {
+function pipeline({ respond, binary = '/fixture/CalmCodex', settings = {}, doc } = {}) {
   const calls = [], requests = [], replies = [], deliveryErrors = [];
   const configured = { mode: 'prompt', ultracave: true, ...settings };
   function spawn(file, args, options) {
@@ -124,13 +124,87 @@ function pipeline({ respond, binary = '/fixture/CalmCodex', settings = {} } = {}
     requests.push(message);
     void api.receive(webview, message).catch(error => { deliveryErrors.push(error); });
   });
-  return { ...fixture(), calls, requests, replies, deliveryErrors };
+  return { ...fixture(doc), calls, requests, replies, deliveryErrors };
 }
 
 function assertImages(p) {
   assert.equal(p.controller.view.state.doc.child(0).lastChild, p.images[0]);
   assert.equal(p.controller.view.state.doc.child(1).lastChild, p.images[1]);
 }
+
+async function assertRejectedCopy(p) {
+  assert.equal(await prepare(p.controller, {}, () => true), null);
+  assert.equal(p.controller.view.state.doc, p.original);
+  assert.equal(p.deliveryErrors.length, 0);
+  assert.match(p.replies.at(-1).error, /перенесла текст из соседнего блока/u);
+  assert.equal(p.replies.at(-1).parts, undefined);
+}
+
+test('a copied caption cannot remove the negation from another image caption', async () => {
+  const positive = 'Показывай подписи.';
+  const doc = schema.node('doc', null, [
+    paragraph(schema.text(positive), images[0]),
+    paragraph(schema.text('Не показывай подписи.'), images[1])
+  ]);
+  await assertRejectedCopy(pipeline({ doc, respond: () => positive }));
+});
+
+test('bold inside a neighbouring instruction does not hide a copied clause', async () => {
+  const doc = schema.node('doc', null, [
+    paragraph(schema.text('Код '), schema.text('не', [schema.marks.strong.create()]), schema.text(' меняй.'), images[0]),
+    paragraph(schema.text(target))
+  ]);
+  await assertRejectedCopy(pipeline({ doc, respond: ({ draft }) =>
+    draft === target ? 'Покажи результат. Код не меняй.' : draft }));
+});
+
+test('a user-written marker lookalike is still part of its instruction', async () => {
+  const paraphrase = 'Оставь код без изменений.';
+  const doc = schema.node('doc', null, [
+    paragraph(schema.text('Код `CC-deadbeef-123-0` '), schema.text('не', [schema.marks.strong.create()]),
+      schema.text(' меняй.'), images[0]),
+    paragraph(schema.text(paraphrase))
+  ]);
+  const p = pipeline({ doc, respond: ({ draft }) => draft === paraphrase ? 'Код не меняй.' : draft });
+  const options = {};
+  assert.equal(await prepare(p.controller, options, () => true), options);
+  assert.equal(p.controller.view.state.doc.child(0), doc.child(0));
+  assert.equal(p.controller.view.state.doc.child(1).textContent, 'Код не меняй.');
+});
+
+test('replacing a hard break with a space keeps an instruction that already belongs to the target', async () => {
+  const doc = schema.node('doc', null, [
+    paragraph(schema.text('Код не меняй. Добавь макет карточки.'), images[0]),
+    paragraph(schema.text('Код'), schema.nodes.hard_break.create(), schema.text('не меняй. Покажи результат.'))
+  ]);
+  const p = pipeline({ doc, respond: ({ draft }) => draft.replace('\n', ' ') });
+  const options = {};
+  assert.equal(await prepare(p.controller, options, () => true), options);
+  assert.equal(p.controller.view.state.doc.child(0), doc.child(0));
+  assert.deepEqual(p.controller.view.state.doc.child(1).toJSON(),
+    paragraph(schema.text('Код не меняй. Покажи результат.')).toJSON());
+});
+
+test('a hard break after a negation does not make the rest of the line an affirmative instruction', async () => {
+  const positive = 'Показывай подписи.';
+  const doc = schema.node('doc', null, [
+    paragraph(schema.text(positive), images[0]),
+    paragraph(schema.text('Не'), schema.nodes.hard_break.create(), schema.text('показывай подписи.'))
+  ]);
+  await assertRejectedCopy(pipeline({ doc, respond: () => positive }));
+});
+
+test('editing an item after a hard break keeps a target-owned first line', async () => {
+  const doc = schema.node('doc', null, [
+    paragraph(schema.text('Код не меняй.'), images[0]),
+    paragraph(schema.text('Код не меняй'), schema.nodes.hard_break.create(), schema.text('Покажи, блин, результат.'))
+  ]);
+  const p = pipeline({ doc, respond: ({ draft }) => draft.replace(', блин,', '') });
+  const options = {};
+  assert.equal(await prepare(p.controller, options, () => true), options);
+  assert.deepEqual(p.controller.view.state.doc.child(1).toJSON(),
+    paragraph(schema.text('Код не меняй'), schema.nodes.hard_break.create(), schema.text('Покажи результат.')).toJSON());
+});
 
 test('editor-to-host transport rejects copied neighbouring tasks and preserves the entire draft', async () => {
   const p = pipeline({ respond(input) {
@@ -139,12 +213,8 @@ test('editor-to-host transport rejects copied neighbouring tasks and preserves t
     }
     return input.draft;
   } });
-  assert.equal(await prepare(p.controller, {}, () => true), null);
-  assert.equal(p.controller.view.state.doc, p.original);
+  await assertRejectedCopy(p);
   assertImages(p);
-  assert.equal(p.deliveryErrors.length, 0);
-  assert.ok(p.replies.at(-1).error, 'The rejected process output must reach the editor as an error.');
-  assert.equal(p.replies.at(-1).parts, undefined);
   assert.deepEqual(p.requests.find(request => request.kind === 'rewrite').parts, parts);
 });
 
