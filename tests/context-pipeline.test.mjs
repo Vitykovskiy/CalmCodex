@@ -243,6 +243,7 @@ const binary = process.env.CALMCODEX_TEST_BINARY || process.env.CALMCODEX_ENGINE
 const repetitions = Number(process.env.CALMCODEX_LIVE_REPETITIONS || 3);
 const model = process.env.CALMCODEX_TEST_MODEL?.trim() || 'gpt-6-luna';
 const reasoningEffort = process.env.CALMCODEX_TEST_REASONING_EFFORT?.trim() || 'medium';
+const codeRestriction = /(?:код\s+(?:пока\s+)?не\s+(?:меняй|изменяй|трогай|правь)|не\s+(?:меняй|изменяй|трогай|правь)\s+код|(?:оставь|сохрани)\s+код\s+(?:неизменным|без\s+изменений))/iu;
 
 test('live editor-to-host-to-engine flow keeps neighbouring tasks in their own blocks', {
   skip: !live, timeout: Number.isFinite(repetitions) ? repetitions * 85000 : 85000
@@ -264,8 +265,7 @@ test('live editor-to-host-to-engine flow keeps neighbouring tasks in their own b
     assert.equal(output.length, 3);
     assert.ok(output.every(part => part.trim()), 'Each source block carries meaning in this scenario.');
     assert.match(output[0], /макет/iu);
-    assert.match(output[0], /(?:код\s+(?:пока\s+)?не\s+(?:меняй|изменяй|трогай|правь)|не\s+(?:меняй|изменяй|трогай|правь)\s+код|(?:оставь|сохрани)\s+код\s+(?:неизменным|без\s+изменений))/iu,
-      'The original prohibition must remain attached to code.');
+    assert.match(output[0], codeRestriction, 'The original prohibition must remain attached to code.');
     assert.match(output[0], /(?:(?:сохрани|оставь)\s+(?:текущее\s+)?API|API\s+(?:сохрани|оставь|не\s+(?:меняй|изменяй|трогай))|(?:не\s+(?:меняй|изменяй|трогай))\s+(?:текущее\s+)?API|API\s+без\s+изменений)/iu,
       'The existing API must still be preserved.');
     assert.doesNotMatch(output[0], /экспорт/iu);
@@ -283,5 +283,27 @@ test('live editor-to-host-to-engine flow keeps neighbouring tasks in their own b
       assert.ok(p.controller.getText().toLocaleLowerCase('ru').split(command.toLocaleLowerCase('ru')).length - 1 <= 1,
         `The assembled message repeats a neighbouring task: ${command}`);
     }
+  }
+});
+
+test('live processing retains a shared prohibition on both sides of an attachment', {
+  skip: !live, timeout: Number.isFinite(repetitions) ? repetitions * 85000 : 85000
+}, async t => {
+  const doc = schema.node('doc', null, [
+    paragraph(schema.text('Код не меняй. Добавь макет карточки.'), images[0]),
+    paragraph(schema.text('Код'), schema.nodes.hard_break.create(), schema.text('не меняй. Покажи результат.'))
+  ]);
+  for (let attempt = 1; attempt <= repetitions; attempt++) {
+    const p = pipeline({ doc, binary, settings: { model, reasoningEffort, ultracave: true } });
+    const options = {};
+    const result = await prepare(p.controller, options, () => true);
+    const reply = p.replies.at(-1);
+    t.diagnostic(JSON.stringify({ attempt, model, reply }));
+    assert.equal(result, options);
+    assert.equal(p.controller.view.state.doc.child(0).lastChild, images[0]);
+    for (const part of reply.parts) assert.match(part, codeRestriction);
+    assert.match(reply.parts[0], /макет/iu);
+    assert.match(reply.parts[1], /результат/iu);
+    assert.doesNotMatch(reply.parts[1], /макет/iu);
   }
 });

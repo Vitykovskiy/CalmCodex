@@ -71,6 +71,17 @@ function contextualVisualRequest(answer) {
     'Only the target request belongs in the replacement; neighbouring tasks and markers stay outside.');
 }
 
+function fullVisualRequest(answer) {
+  visualRequest(answer);
+  assert.match(answer, /макет/iu);
+  assert.match(answer, /элемент/iu);
+  assert.match(answer, /описан/iu);
+  assert.match(answer, /(?:снова|опять|по-прежнему|в очередной раз)/iu);
+  assert.match(answer, /(?:текст|словесн)/iu);
+  assert.match(answer, /(?:не (?:буду|стану)[^.!?\n]*провер|провер\p{L}*[^.!?\n]*не (?:буду|стану)|(?:прекращаю|отказываюсь)[^.!?\n]*провер)/iu,
+    'Keep the author’s decision to stop reviewing the text-only result.');
+}
+
 function codeUnchanged(answer) {
   const action = '(?:меняй|изменяй|трогай|правь|модифицируй|менять|изменять|трогать|править|модифицировать)';
   const temporal = '(?:\\s+(?:пока|сейчас|вообще|совсем))*';
@@ -105,7 +116,6 @@ function importRequest(answer) {
   assert.match(firstSentence, /(?:сделай|сделать|подготовь|подготовить|создай|создать|разработай|разработать|набросай|набросать|^(?:цель|задача)\s*:|^черновик(?=\s|:|$))/iu);
   assert.match(firstSentence, /черновик/iu, 'The concrete final request must lead the prompt.');
   assert.match(firstSentence, /импорт/iu);
-  assert.match(answer, /вариант\s+Б/iu);
   assert.match(answer, /модал/iu);
   assert.match(answer, /(?:без\s+(?:предварительного\s+)?выбора\s+файла|не\s+выбирая\s+файл)/iu);
   const questions = answer.match(/[^.!?\n]*\?/gu) || [];
@@ -116,6 +126,10 @@ function importRequest(answer) {
   assert.match(answer, /(?:что\s+думаешь|как\s+(?:ты\s+)?(?:считаешь|думаешь)|твое?\s+мнение|твоё\s+мнение|оцени)/iu);
   const sentences = answer.split(/(?<=[.!?])\s+|\n+/u).filter(Boolean);
   const tentative = /(?:наверное|возможно|предполага|предлож|предлага|думаю|вроде|может|могл[аои]?\s+бы|гипотез|стоит\s+ли|нужен\s+ли)/iu;
+  const optionB = /вариант(?:а|у|ом|е)?\s+Б(?![\p{L}\p{N}_])/iu;
+  assert.ok(sentences.some(sentence => optionB.test(sentence) &&
+    (tentative.test(sentence) || /(?:склоняюсь|рассматриваю|можно|я бы)/iu.test(sentence) || sentence.includes('?'))),
+  'Keep option B as the author’s proposed starting point.');
   assert.ok(sentences.some(sentence => /реестр/iu.test(sentence) && (tentative.test(sentence) || sentence.includes('?'))),
     'The registry is a tentative proposal, not a settled requirement.');
   assert.ok(sentences.some(sentence => /карточк/iu.test(sentence) && tentative.test(sentence)),
@@ -146,14 +160,7 @@ const cases = [
   {
     name: 'the reported full draft requests a visual result instead of asking the author to imagine it',
     draft: screenshotDraft,
-    check(answer) {
-      visualRequest(answer);
-      assert.match(answer, /макет/iu);
-      assert.match(answer, /элемент/iu);
-      assert.match(answer, /описан/iu);
-      assert.match(answer, /(?:снова|опять|по-прежнему)/iu);
-      assert.match(answer, /текст/iu);
-    }
+    check: fullVisualRequest
   },
   {
     name: 'a final rhetorical fragment uses preceding context without copying neighbouring requests',
@@ -262,6 +269,9 @@ test('semantic checks reject known intent inversions and definite rewrites of te
   visualRequest('Добавь к элементу фрагмент макета, чтобы мне не приходилось додумывать, как это выглядит.');
   visualRequest('Покажи, как это выглядит.');
   visualRequest('Нужно изображение элемента, чтобы было видно, как он выглядит.');
+  const observation = 'Снова есть только текстовое описание элемента. Добавь фрагмент макета, чтобы было видно, как он выглядит.';
+  assert.throws(() => fullVisualRequest(observation), { name: 'AssertionError' });
+  fullVisualRequest(observation + ' Больше так проверять не буду.');
   contextualVisualRequest('Покажи, как будет выглядеть результат.');
   contextualVisualRequest('Покажи, как выглядит макет карточки.');
   for (const answer of [
@@ -275,6 +285,9 @@ test('semantic checks reject known intent inversions and definite rewrites of te
   codeUnchanged('Оставь код без изменений.');
   const importAnswer = 'Сделай черновик импорта. За основу предлагаю вариант Б с модальным окном. Верно ли, что по постановке нужно создавать шаблон без выбора файла? Нужен ли реестр шаблонов импорта, и стоит ли добавить его в администрирование? Предполагаю реестр с карточками шаблонов. Карточка может быть как в модалке импорта, так и в реестре шаблонов. Что думаешь?';
   importRequest(importAnswer);
+  importRequest(importAnswer.replace('За основу предлагаю вариант Б', 'Предлагаю оттолкнуться от варианта Б'));
+  assert.throws(() => importRequest(importAnswer.replace('За основу предлагаю вариант Б', 'Возьми за основу вариант Б')),
+    { name: 'AssertionError' });
   importRequest('## Задача\n' + importAnswer);
   importRequest(importAnswer.replace('Сделай черновик импорта.', '**Черновик импорта**\n'));
   assert.throws(() => importRequest(importAnswer.replace('Сделай черновик импорта. ', '')
