@@ -29,8 +29,9 @@ function targetFiles(root) {
   const meta = JSON.parse(read(path.join(root,'package.json')));
   if (meta.publisher !== 'openai' || meta.name !== 'chatgpt') throw new Error('Требуется расширение openai.chatgpt.');
   const host = path.join(root, meta.main), assets = path.join(root,'webview','assets');
-  const startup = fs.readdirSync(assets).filter(name => /^(?:app-initial-.*|\d+\.[a-f0-9]+)\.js$/.test(name));
-  const composers = fs.readdirSync(assets).filter(name => /^composer-content-.*\.js$/.test(name));
+  const names = fs.readdirSync(assets);
+  const startup = names.filter(name => /^(?:app-initial-.*|\d+\.[a-f0-9]+)\.js$/.test(name));
+  const composers = names.filter(name => /^composer-content-.*\.js$/.test(name));
   const asyncAssets = path.join(assets, 'async');
   const chunks = fs.existsSync(asyncAssets)
     ? fs.readdirSync(asyncAssets).filter(name => /^\d+\.[a-f0-9]+\.js$/.test(name))
@@ -39,8 +40,17 @@ function targetFiles(root) {
   return { host, assets, startup, composers, chunks };
 }
 
-function assetSources(assets, names) {
-  return names.map(name => ({ name, source: original(read(path.join(assets, name))) }));
+function findComposer(assets, names) {
+  const matches = [];
+  // Read one bundle at a time. A second match is enough to reject the layout.
+  for (const name of names) {
+    const source = original(read(path.join(assets, name)));
+    if (!source.includes('getMentionedComputerUseApps') ||
+        !source.includes('confirmedGoalReplacementDraft')) continue;
+    matches.push({ name, source });
+    if (matches.length === 2) break;
+  }
+  return only(matches, 'поле сообщения');
 }
 
 function classicConnection(startup) {
@@ -90,10 +100,8 @@ function adaptComposer(source, bridgePath, connection) {
 
 function inspect(root) {
   const { host, assets, startup, composers, chunks } = targetFiles(root);
-  const candidates = assetSources(assets, [...composers, ...chunks])
-    .filter(({ source }) => source.includes('getMentionedComputerUseApps') && source.includes('confirmedGoalReplacementDraft'));
-  const composer = only(candidates, 'поле сообщения');
-  const startupSources = assetSources(assets, startup);
+  const composer = findComposer(assets, [...composers, ...chunks]);
+  const startupSources = startup.map(name => ({ name, source: original(read(path.join(assets, name))) }));
   const uiChanges = [];
   if (composers.includes(composer.name)) {
     const connection = classicConnection(startupSources);
