@@ -3,7 +3,7 @@
   "displayName": "CalmCodex",
   "publisher": "local-calmcodex",
   "description": "Превращает диктовку и эмоциональные замечания в ясные задачи для Codex.",
-  "version": "2.2.0",
+  "version": "2.3.1",
   "engines": {
     "vscode": "^1.96.2"
   },
