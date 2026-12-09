@@ -79,7 +79,8 @@ function connectChunkedWebview(startup) {
 }
 
 function adaptComposer(source, bridgePath, connection) {
-  const bind = only([...source.matchAll(/\{hasText:[\w$]+,hasSendableText:[\w$]+\}=(?:[\w$]+|\(0,[\w$]+\.[\w$]+\))\(([\w$]+)\)/g)], 'редактор');
+  const editorPattern = /\{hasText:[\w$]+,hasSendableText:[\w$]+(?:,hasSites:[\w$]+)?\}=(?:[\w$]+|\(0,[\w$]+\.[\w$]+\))\(([\w$]+)\)/g;
+  const bind = only([...source.matchAll(editorPattern)], 'редактор');
   const begin = only([...source.matchAll(/let\{followUpSubmitAction:[\w$]+=[\w$]+,confirmedGoalReplacementDraft:/g)],'отправка');
   const headerAt = source.lastIndexOf('async function', begin.index);
   const header = source.slice(headerAt, begin.index).split('}){')[0];
